@@ -277,3 +277,60 @@ def zcode_config_dir() -> Path:
     """Return the ZCode user configuration directory."""
 
     return Path.home() / ".zcode"
+
+
+def mcode_data_dir() -> Path:
+    """Return the MiniMax Code user data directory.
+
+    Resolution order:
+
+    1. ``MINIMAX_DATA_DIR`` or ``MAVIS_DATA_DIR`` when set.
+    2. Walk parents of ``MINIMAX_PLUGIN_ROOT`` or ``PLUGIN_ROOT`` for a
+       directory that looks like a MiniMax data dir (hook environments may
+       strip ``MINIMAX_DATA_DIR``).
+    3. ``~/.minimax``.
+    """
+    explicit = (
+        os.environ.get("MINIMAX_DATA_DIR") or os.environ.get("MAVIS_DATA_DIR") or ""
+    ).strip()
+    if explicit:
+        return Path(explicit).expanduser()
+
+    for key in ("MINIMAX_PLUGIN_ROOT", "PLUGIN_ROOT"):
+        plugin_root = os.environ.get(key, "").strip()
+        if not plugin_root:
+            continue
+        inferred = _mcode_data_dir_from_plugin_root(Path(plugin_root).expanduser())
+        if inferred is not None:
+            return inferred
+
+    return Path.home() / ".minimax"
+
+
+def _mcode_data_dir_from_plugin_root(plugin_root: Path) -> Path | None:
+    """Walk up from a plugin root looking for MiniMax Code's data directory."""
+    current = plugin_root if plugin_root.is_absolute() else Path.cwd() / plugin_root
+    try:
+        current = current.resolve()
+    except OSError:
+        current = current.absolute()
+
+    for _ in range(6):
+        if _looks_like_mcode_data_dir(current):
+            return current
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return None
+
+
+def _looks_like_mcode_data_dir(path: Path) -> bool:
+    config = path / "config.yaml"
+    if not config.is_file():
+        return False
+    return (
+        (path / "v2").is_dir()
+        or (path / "auth").is_dir()
+        or (path / ".config-state.json").is_file()
+    )

@@ -193,6 +193,11 @@ from headroom.providers.grok_build.config import (
 from headroom.providers.hermes import build_launch_env as _build_hermes_launch_env
 from headroom.providers.hermes import unsupported_provider_error as _hermes_provider_error
 from headroom.providers.kimi import build_launch_env as _build_kimi_launch_env
+from headroom.providers.mcode import build_launch_env as _build_mcode_launch_env
+from headroom.providers.mcode import config_path as _mcode_config_path
+from headroom.providers.mcode import inject_config_override as _inject_mcode_config_override
+from headroom.providers.mcode import resolve_upstream as _resolve_mcode_upstream
+from headroom.providers.mcode import restore_config_override as _restore_mcode_config_override
 from headroom.providers.mistral_vibe import build_launch_env as _build_mistral_vibe_launch_env
 from headroom.providers.omp import build_launch_env as _build_omp_launch_env
 from headroom.providers.omp import inject_models_override as _inject_omp_models_override
@@ -6375,6 +6380,7 @@ def wrap(ctx: click.Context) -> None:
         headroom wrap opencode            # OpenCode CLI
         headroom wrap omp                 # Oh My Pi CLI
         headroom wrap zcode               # ZCode desktop app setup
+        headroom wrap mcode               # MiniMax Code (mcode)
 
     \b
     `wrap` vs `proxy`:
@@ -8700,6 +8706,122 @@ def zcode(
     )
 
 
+# ======================================================================
+# MiniMax Code (mcode)
+# ======================================================================
+
+
+@wrap.command(context_settings={"ignore_unknown_options": True})
+@_retired_context_tool_option
+@proxy_port_option()
+@click.option(
+    "--code-graph",
+    is_flag=True,
+    help="Enable code graph indexing via codebase-memory-mcp (optional)",
+)
+@click.option("--no-proxy", is_flag=True, help="Skip proxy startup (use existing proxy)")
+@click.option("--learn", is_flag=True, help="Enable live traffic learning")
+@click.option("--memory", is_flag=True, help="Enable persistent cross-session memory")
+@click.option("--verbose", "-v", is_flag=True, help="Verbose output")
+@click.option(
+    "--minimax-api-url",
+    default=None,
+    help=(
+        "Official MiniMax Anthropic-compatible upstream the proxy forwards to "
+        "(default: pre-wrap minimax_api.baseURL if it is not already a local "
+        "proxy, else https://api.minimaxi.com/anthropic for cn or "
+        "https://api.minimax.io/anthropic for global)"
+    ),
+)
+@click.option("--prepare-only", is_flag=True, hidden=True)
+@click.argument("mcode_args", nargs=-1, type=click.UNPROCESSED)
+def mcode(
+    port: int,
+    code_graph: bool,
+    no_proxy: bool,
+    learn: bool,
+    memory: bool,
+    verbose: bool,
+    minimax_api_url: str | None,
+    prepare_only: bool,
+    mcode_args: tuple,
+) -> None:
+    """Launch MiniMax Code (mcode) through Headroom proxy.
+
+    \b
+    Points MiniMax Code's official API-key endpoint at Headroom by injecting
+    minimax_api.baseURL into $MINIMAX_DATA_DIR/config.yaml (default
+    ~/.minimax/config.yaml). The pre-wrap file is backed up byte-for-byte;
+    undo with `headroom unwrap mcode`. Requires a saved MiniMax API key
+    (`mcode provider set-minimax-key`). Token-plan / `mcode login` traffic
+    cannot be redirected: MiniMax Code requires a known managed host for
+    that route.
+
+    \b
+    Examples:
+        headroom wrap mcode                         # Start proxy + mcode
+        headroom wrap mcode -- exec "fix the typo"  # Non-interactive run
+        headroom wrap mcode --port 9999
+        headroom wrap mcode --minimax-api-url https://api.minimax.io/anthropic
+    """
+    project = _project_name_from_cwd()
+    try:
+        upstream = _resolve_mcode_upstream(minimax_api_url)
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if prepare_only:
+        try:
+            _inject_mcode_config_override(port, project)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        return
+
+    mcode_bin = _require_binary(
+        "mcode", install_hint="Install MiniMax Code: npm install -g @minimax-ai/code"
+    )
+
+    try:
+        config_file, _ = _inject_mcode_config_override(port, project)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"  config.yaml override written: {config_file}")
+
+    env, env_vars_display = _build_mcode_launch_env(
+        port, os.environ, project=project, upstream=upstream
+    )
+
+    def configure_mcode_launch(
+        actual_port: int,
+        current_args: tuple,
+        current_env: dict[str, str],
+        current_display: list[str],
+    ) -> tuple[tuple, dict[str, str], list[str]]:
+        del current_display
+        if actual_port != port:
+            _inject_mcode_config_override(actual_port, project)
+        updated_env, updated_display = _build_mcode_launch_env(
+            actual_port, current_env, project=project, upstream=upstream
+        )
+        return current_args, updated_env, updated_display
+
+    _launch_tool(
+        binary=mcode_bin,
+        args=mcode_args,
+        env=env,
+        port=port,
+        no_proxy=no_proxy,
+        tool_label="MCODE",
+        env_vars_display=env_vars_display,
+        learn=learn,
+        memory=memory,
+        agent_type="mcode",
+        code_graph=code_graph,
+        anthropic_api_url=upstream,
+        configure_launch=configure_mcode_launch,
+    )
+
+
 # ======================================================================# Continue (VS Code / JetBrains extension)
 # ======================================================================
 
@@ -10029,6 +10151,38 @@ def unwrap_zcode(port: int, no_stop_proxy: bool) -> None:
     click.echo()
     click.echo("✓ ZCode is no longer routed through the Headroom proxy.")
     if not no_stop_proxy:
+        _echo_unwrap_proxy_stop_status(_stop_local_proxy_for_unwrap(port), port)
+    click.echo()
+
+
+# ======================================================================
+# MiniMax Code (unwrap)
+# ======================================================================
+
+
+@unwrap.command("mcode")
+@click.option(
+    "--port", "-p", default=8787, type=click.IntRange(1, 65535), help="Proxy port (default: 8787)"
+)
+@click.option("--no-stop-proxy", is_flag=True, help="Do not stop the local Headroom proxy")
+def unwrap_mcode(port: int, no_stop_proxy: bool) -> None:
+    """Undo ``headroom wrap mcode`` edits to MiniMax Code's config.yaml.
+
+    Restores the byte-for-byte pre-wrap backup when one exists, or removes the
+    wrap-created file when there was no config.yaml before wrapping. A
+    config.yaml the wrap does not manage is never touched.
+    """
+    status = _restore_mcode_config_override()
+    if status == "restored":
+        click.echo(f"  Restored pre-wrap config.yaml from backup: {_mcode_config_path()}")
+    elif status == "removed":
+        click.echo(f"  Removed wrap-created config.yaml: {_mcode_config_path()}")
+    else:
+        click.echo("  No Headroom-managed config.yaml found — nothing to restore.")
+
+    click.echo()
+    click.echo("✓ MiniMax Code is no longer routed through the Headroom proxy.")
+    if not no_stop_proxy and status != "noop":
         _echo_unwrap_proxy_stop_status(_stop_local_proxy_for_unwrap(port), port)
     click.echo()
 

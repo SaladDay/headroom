@@ -46,7 +46,7 @@ https://docs.headroomlabs.ai/docs/fastapi
 
 ```bash
 uv tool install --python 3.13 "headroom-ai[all]"   # CLI in its own env; pip install "headroom-ai[proxy]" also works
-headroom wrap claude        # also: codex, grok, copilot, cursor, aider, opencode, cline, continue, goose, openhands, openclaw, vibe, omp, zcode
+headroom wrap claude        # also: codex, grok, copilot, cursor, aider, opencode, cline, continue, goose, openhands, openclaw, vibe, omp, zcode, mcode
 headroom proxy --port 8787  # or run the proxy and point any client at it
 ```
 
